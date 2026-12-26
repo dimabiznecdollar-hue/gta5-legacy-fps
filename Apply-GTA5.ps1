@@ -160,9 +160,29 @@ foreach ($exe in $found) {
     } else {
         $updated = ($current.TrimEnd(';') + ';GpuPreference=2;')
     }
+    if ($updated -match 'SwapEffectUpgradeEnable=\d') {
+        $updated = [regex]::Replace($updated, 'SwapEffectUpgradeEnable=\d', 'SwapEffectUpgradeEnable=0')
+    } else {
+        $updated = $updated.TrimEnd(';') + ';SwapEffectUpgradeEnable=0;'
+    }
     New-ItemProperty -Path $gpuReg -Name $exe -Value $updated -PropertyType String -Force | Out-Null
-    Write-Ok "Windows будет запускать игру на дискретной NVIDIA"
+    Write-Ok "Windows будет запускать игру на дискретной NVIDIA, без чёрных окон"
 }
+
+$globalDx = ''
+try {
+    $gprop = (Get-ItemProperty -Path $gpuReg -ErrorAction SilentlyContinue).PSObject.Properties['DirectXUserGlobalSettings']
+    if ($gprop) { $globalDx = [string]$gprop.Value }
+} catch {}
+if ($globalDx -match 'SwapEffectUpgradeEnable=\d') {
+    $globalDx = [regex]::Replace($globalDx, 'SwapEffectUpgradeEnable=\d', 'SwapEffectUpgradeEnable=0')
+} elseif ([string]::IsNullOrWhiteSpace($globalDx)) {
+    $globalDx = 'SwapEffectUpgradeEnable=0;'
+} else {
+    $globalDx = $globalDx.TrimEnd(';') + ';SwapEffectUpgradeEnable=0;'
+}
+New-ItemProperty -Path $gpuReg -Name 'DirectXUserGlobalSettings' -Value $globalDx -PropertyType String -Force | Out-Null
+Write-Ok "Выключена оптимизация оконных игр Windows, из-за неё GTA вылетает"
 
 $layerKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
 if (-not (Test-Path $layerKey)) { New-Item -Path $layerKey -Force | Out-Null }
@@ -172,31 +192,37 @@ foreach ($exe in $found) {
         $prop = (Get-ItemProperty -Path $layerKey -ErrorAction SilentlyContinue).PSObject.Properties[$exe]
         if ($prop) { $layer = [string]$prop.Value }
     } catch {}
-    if ([string]::IsNullOrWhiteSpace($layer)) {
-        $layer = '~ DISABLEDXMAXIMIZEDWINDOWEDMODE'
-    } elseif ($layer -notmatch 'DISABLEDXMAXIMIZEDWINDOWEDMODE') {
-        $layer = ($layer.Trim() + ' DISABLEDXMAXIMIZEDWINDOWEDMODE')
+    if ([string]::IsNullOrWhiteSpace($layer)) { continue }
+    $layer = [regex]::Replace($layer, 'DISABLEDXMAXIMIZEDWINDOWEDMODE', '')
+    $layer = ([regex]::Replace($layer, '\s+', ' ')).Trim()
+    if ($layer -eq '' -or $layer -eq '~') {
+        Remove-ItemProperty -Path $layerKey -Name $exe -ErrorAction SilentlyContinue
+    } else {
+        New-ItemProperty -Path $layerKey -Name $exe -Value $layer -PropertyType String -Force | Out-Null
     }
-    New-ItemProperty -Path $layerKey -Name $exe -Value $layer -PropertyType String -Force | Out-Null
-    Write-Ok "Оптимизация во весь экран выключена"
+    Write-Ok "Убрал режим, из-за которого вкладки поверх игры чернеют"
 }
 
 foreach ($exe in $found) {
     $dir = Split-Path -Parent $exe
     $cmdPath = Join-Path $dir 'commandline.txt'
-    $wanted = @('-DX11', '-fullscreen', '-ignoreDifferentVideoCard')
+    $wanted = @('-DX11', '-borderless', '-ignoreDifferentVideoCard')
     $lines = @()
     if (Test-Path -LiteralPath $cmdPath) {
         Copy-Item -LiteralPath $cmdPath -Destination ($cmdPath + '.bak') -Force
-        $lines = @(Get-Content -LiteralPath $cmdPath -ErrorAction SilentlyContinue)
+        $rawLines = @(Get-Content -LiteralPath $cmdPath -ErrorAction SilentlyContinue)
+        foreach ($line in $rawLines) {
+            $clean = [regex]::Replace($line, '(?i)(^|\s)-(fullscreen|windowed)(\s|$)', ' ')
+            $clean = ([regex]::Replace($clean, '\s+', ' ')).Trim()
+            if ($clean) { $lines += $clean }
+        }
     }
     $flat = ($lines -join ' ')
-    if ($flat -match '(?i)-windowed' -or $flat -match '(?i)-borderless') {
-        $wanted = @($wanted | Where-Object { $_ -ne '-fullscreen' })
-        Write-Warn "В commandline.txt уже есть оконный режим, fullscreen не добавлял: $cmdPath"
-    }
     foreach ($flag in $wanted) {
-        if ($flat -notmatch [regex]::Escape($flag)) { $lines += $flag }
+        if ($flat -notmatch [regex]::Escape($flag)) {
+            $lines += $flag
+            $flat = ($lines -join ' ')
+        }
     }
     $utf8 = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllLines($cmdPath, $lines, $utf8)
@@ -323,7 +349,7 @@ if (-not $video) {
     [void]$settings.AppendChild($video)
 }
 Set-AttrValue -Parent $video -Name 'VSync' -Value '0'
-Set-AttrValue -Parent $video -Name 'Windowed' -Value '0'
+Set-AttrValue -Parent $video -Name 'Windowed' -Value '2'
 Set-AttrValue -Parent $video -Name 'PauseOnFocusLoss' -Value '0'
 
 if ($createdNew) {
@@ -366,7 +392,7 @@ if ($createdNew) {
     if ($audio) { Set-AttrValue -Parent $audio -Name 'Audio3d' -Value 'false' }
     Write-Ok "Новый конфиг: ${width}x${height} @ ${refresh} Гц, карта $gpuName"
 } else {
-    Write-Ok "Разрешение и герцовку не трогал, VSync выключен, режим: полный экран"
+    Write-Ok "Разрешение и герцовку не трогал. Режим: на весь экран без окна, VSync выключен"
 }
 
 $settingsXml = $doc.OuterXml
